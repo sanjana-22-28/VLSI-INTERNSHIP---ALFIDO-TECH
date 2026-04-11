@@ -1,0 +1,82 @@
+--> design.sv
+design.svmodule top (
+    input  wire clk,
+    input  wire rst_n, 
+    input  wire [7:0] data_in,
+    output reg  [7:0] data_out,    // ← CHANGED to reg
+    output reg  valid_out          // ← CHANGED to reg
+);
+
+wire [15:0] intermediate;
+reg  valid_pipe;
+
+// Combo logic - creates timing violation!
+assign intermediate = data_in * data_in + {8'b0, data_in[3:0]} * 16;
+
+// Sequential logic
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        valid_pipe <= 1'b0;
+        valid_out  <= 1'b0;           // ← Now legal (reg)
+    end else begin
+        valid_pipe <= 1'b1;
+        valid_out  <= valid_pipe;     // ← Now legal (reg)
+    end
+end
+
+// Output combo logic  
+always @(*) begin
+    data_out = intermediate[11:4] ^ data_in;  // ← reg assignment
+end
+
+endmodule
+--> constraints.sdc
+create_clock -name clk -period 10.0 [get_ports clk]
+set_clock_uncertainty 0.2 [get_clocks clk]
+set_clock_transition 0.3 [get_clocks clk]
+
+set_input_delay -clock clk -max 2.0 [get_ports {rst_n data_in}]
+set_input_delay -clock clk -min 0.5 [get_ports {rst_n data_in}]
+set_input_transition 0.3 [get_ports {rst_n data_in}]
+
+set_output_delay -clock clk -max 1.5 [get_ports {data_out valid_out}]
+set_output_delay -clock clk -min 0.2 [get_ports {data_out valid_out}]
+set_load 0.05 [get_ports {data_out valid_out}]
+
+set_false_path -from [get_ports rst_n]
+--> synth.tcl
+# Library
+read_lib saed32hvt_tt1p0_1p1vdd1p3v_0c.lib
+
+# Design
+read_file -format verilog design.v
+set_top top
+
+# Optimization
+set_fix_multiple_port_nets -all [get_designs *]
+compile -map_effort medium
+
+# Reports
+write -format verilog -hierarchy -output synthesized.v
+write_sdc post_synth.sdc
+report_timing -significant_digits 2 > synth_timing.rpt
+--> sta.tcl
+read_lib saed32hvt_tt1p0_1p1vdd1p3v_0c.lib
+read_verilog synthesized.v
+read_sdc constraints.sdc
+link_design
+
+set_timing_derate -data 0.03
+check_timing
+
+# KEY REPORTS
+report_timing -slack_lesser_than 0 -max_paths 5 > violations.rpt
+report_timing -significant_digits 2 > full_timing.rpt
+report_checks > summary.rpt
+
+puts "=== WORST NEGATIVE SLACK ==="
+report_timing -slack_lesser_than 0 -max_paths 1
+--> run.do
+# Dummy required by EDA Playground
+vlogan design.v
+vcs -f filelist.f top
